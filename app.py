@@ -7,6 +7,7 @@ from typing import Any, Tuple
 
 from flask import Flask, jsonify, request
 
+from builders.calories_response import CaloriesResponseBuilder
 from decorators.request_log import request_log
 from factories.records import (
     burned_calories,
@@ -264,16 +265,11 @@ def calories():
         total += burned
         matched.append(create_calories_log(row, burned))
 
-    return jsonify(
-        {
-            "period": incoming.period,
-            "from": start.strftime("%Y-%m-%dT%H:%M:%S"),
-            "to": now.strftime("%Y-%m-%dT%H:%M:%S"),
-            "total_calories": total,
-            "count": len(matched),
-            "logs": [asdict(row) for row in matched],
-        }
-    )
+    builder = CaloriesResponseBuilder()
+    builder.set_window(incoming.period, start, now)
+    builder.add_totals(total, len(matched))
+    builder.add_logs(matched)
+    return jsonify(builder.get_result().to_dict())
 
 
 @app.route("/user", methods=["POST"])

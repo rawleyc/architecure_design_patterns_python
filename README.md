@@ -18,7 +18,9 @@ Together, this is a small activity log that connects what you did with what you 
 
 ## Current architecture
 
-This is the as-is picture. Update it when a refactor moves a responsibility out of `app.py`.
+The routes validate input and choose which factory or builder step to call. They do not
+assemble dataclass fields themselves. `GET /calories` delegates response construction to
+its builder after selecting and totaling the matching logs.
 
 ```mermaid
 graph TB
@@ -36,7 +38,8 @@ graph TB
         targets[GET targets]
     end
 
-    client --> Handlers
+    client --> requestLog[decorators/request_log.py]
+    requestLog --> Handlers
     getAct ~~~ postAct
     postAct ~~~ postLog
     postLog ~~~ undo
@@ -45,6 +48,13 @@ graph TB
     getCal ~~~ postUser
     postUser ~~~ stats
     stats ~~~ targets
+
+    Handlers --> factories[factories/records.py]
+    factories --> recordModels[models/data.py]
+    getCal --> builder[builders/calories_response.py]
+    builder --> responseModels[models/data.py]
+    recordModels --> enums[models/enums.py]
+    responseModels --> enums
 
     getAct -->|reads| a1[activities.json]
     postAct -->|writes| a2[activities.json]
@@ -56,15 +66,13 @@ graph TB
     getCal -->|reads| logs3[logs.json]
     getCal -->|reads| a4[activities.json]
     postUser -->|writes| user1[user.json]
-    stats -->|reads| requests[Requests singleton]
     targets -->|reads| user2[user.json]
     targets -->|reads| logs4[logs.json]
     targets -->|reads| a5[activities.json]
-    targets --> bands[LIFESTYLE_ACTIVITY]
-    bands --> names[ACTIVITY_FOR_API]
-    names -->|calls| macros[Macros API]
-    Handlers -->|decorated by| requestLog[request_log]
-    requestLog -->|updates| requests
+    targets --> constants[models/const.py]
+    targets -->|calls| macros
+    requestLog -->|updates| requests[singleton/requests.py]
+    stats -->|reads| requests
 ```
 
 ## What it does
@@ -73,7 +81,7 @@ Ten activities in `data/activities.json` each have calories burned per 60 minute
 
 `data/user.json` holds one profile: age, gender, weight, height, and a goal of `lose`, `maintain`, or `gain`. Saving again replaces that profile.
 
-Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `GET /targets` sums the calories burned in the requested period and scales that total to a week (a day is multiplied by 7, a month by 7/30). It compares the weekly total with `LIFESTYLE_ACTIVITY` in `app.py` and picks the highest lifestyle whose minimum the user has reached. That level is sent to the public macros calculator, which returns daily calories, protein, carbohydrates, and fat.
+Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `GET /targets` sums the calories burned in the requested period and scales that total to a week (a day is multiplied by 7, a month by 7/30). It compares the weekly total with `LIFESTYLE_ACTIVITY` in `models/const.py` and picks the highest lifestyle whose minimum the user has reached. That level is sent to the public macros calculator, which returns daily calories, protein, carbohydrates, and fat.
 
 | Lifestyle in this app | Value sent to the calculator |
 |---|---|
