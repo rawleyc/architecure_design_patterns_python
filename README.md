@@ -18,7 +18,7 @@ Together, this is a small activity log that connects what you did with what you 
 
 ## Current architecture
 
-This is the as-is picture. Update it when a refactor moves a responsibility out of `app.py`.
+The targets route delegates the multi-step operation to a facade, which uses the macros adapter for the external service.
 
 ```mermaid
 graph TB
@@ -55,15 +55,26 @@ graph TB
     getNotes -->|reads| notes2[notices.json]
     getCal -->|reads| logs3[logs.json]
     getCal -->|reads| a4[activities.json]
+    postLog --> rules[BusinessRulesService]
+    postLog --> logCommand[LogSessionCommand]
+    undo --> rules
+    undo --> undoCommand[UndoLastSessionCommand]
+    getCal --> rules
     postUser -->|writes| user1[user.json]
-    stats -->|reads| requests[REQUESTS]
-    targets -->|reads| user2[user.json]
-    targets -->|reads| logs4[logs.json]
-    targets -->|reads| a5[activities.json]
-    targets --> bands[LIFESTYLE_ACTIVITY]
-    bands --> names[ACTIVITY_FOR_API]
-    names -->|calls| macros[Macros API]
-    Handlers -->|each call updates| requests
+    stats -->|reads| requests[Requests singleton]
+    targets --> targetsFacade[DataTargetsFacade]
+    targetsFacade -->|reads| user2[user.json]
+    targetsFacade -->|reads| logs4[logs.json]
+    targetsFacade -->|reads| a5[activities.json]
+    targetsFacade --> rules
+    rules --> periodStrategies[Period strategies]
+    rules --> goalStates[Weekly goal states]
+    rules --> logCommand
+    rules --> undoCommand
+    targetsFacade --> macrosAdapter[MacrosAdapter]
+    macrosAdapter -->|translates lifestyle and calls| macros[Macros API]
+    Handlers -->|decorated by| requestLog[request_log]
+    requestLog -->|updates| requests
 ```
 
 ## What it does
@@ -72,7 +83,7 @@ Ten activities in `data/activities.json` each have calories burned per 60 minute
 
 `data/user.json` holds one profile: age, gender, weight, height, and a goal of `lose`, `maintain`, or `gain`. Saving again replaces that profile.
 
-`GET /targets` sums the calories burned in the requested period and scales that total to a week (a day is multiplied by 7, a month by 7/30). It compares the weekly total with `LIFESTYLE_ACTIVITY` in `app.py` and picks the highest lifestyle whose minimum the user has reached. That level is sent to the public macros calculator, which returns daily calories, protein, carbohydrates, and fat.
+Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `BusinessRulesService` contains the shared rules for calorie calculations, weekly scaling, lifestyle selection, notices, and log changes, and delegates period windows to the day, week, and month strategies. It uses log-session and undo commands for those operations, and weekly-goal states to create notices. `GET /targets` delegates to `DataTargetsFacade` for profile and data coordination; it uses the business-rules service to calculate burned calories and choose a lifestyle. `MacrosAdapter` translates that lifestyle into the public service's vocabulary, makes the HTTP request, and returns the daily calories, protein, carbohydrates, and fat in the app's response.
 
 | Lifestyle in this app | Value sent to the calculator |
 |---|---|
