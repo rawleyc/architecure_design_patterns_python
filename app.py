@@ -1,8 +1,8 @@
 import json
-from datetime import datetime, timedelta
 
 from flask import Flask, jsonify, request
 
+from business_rules.service import BusinessRulesService
 from decorators.request_log import request_log
 from facades.data_targets import DataTargetsFacade
 from singletons.requests import Requests
@@ -10,6 +10,8 @@ from singletons.requests import Requests
 app = Flask(__name__)
 data_targets_facade = DataTargetsFacade()
 
+
+business_rules = BusinessRulesService.get_instance()
 
 @app.route("/log", methods=["POST"])
 @request_log
@@ -52,8 +54,6 @@ def _log_activity():
     if found is None:
         return jsonify({"error": "unknown activity"}), 400
 
-    calories = int(round(found["calories_per_60_min"] * minutes / 60))
-
     try:
         logs_file = open("data/logs.json", "r")
         logs = json.loads(logs_file.read())
@@ -62,11 +62,9 @@ def _log_activity():
         print("could not read logs", err)
         logs = []
 
-    entry = {
-        "type": activity_type,
-        "minutes": minutes,
-        "logged_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-    }
+    entry, calories, week_total = business_rules.log_session(
+        found, minutes, activities, logs
+    )
     logs.append(entry)
 
     out = open("data/logs.json", "w")
@@ -74,24 +72,6 @@ def _log_activity():
     out.close()
 
     print("saved", entry, "burned", calories)
-
-    week_start = datetime.now() - timedelta(days=7)
-    week_total = 0
-    for item in logs:
-        when = datetime.strptime(item["logged_at"], "%Y-%m-%dT%H:%M:%S")
-        if when < week_start or when > datetime.now():
-            continue
-        activities_file = open("data/activities.json", "r")
-        catalog = json.loads(activities_file.read())
-        activities_file.close()
-        per_hour = None
-        for row in catalog:
-            if row["name"] == item["type"]:
-                per_hour = row["calories_per_60_min"]
-                break
-        if per_hour is None:
-            continue
-        week_total = week_total + int(round(per_hour * float(item["minutes"]) / 60))
 
     try:
         notices_file = open("data/notices.json", "r")
@@ -101,24 +81,9 @@ def _log_activity():
         print("could not read notices", err)
         notices = []
 
-    notices.append(
-        {
-            "event": "activity_logged",
-            "type": entry["type"],
-            "minutes": entry["minutes"],
-            "calories": calories,
-            "at": entry["logged_at"],
-        }
-    )
-    if week_total >= 500:
-        notices.append(
-            {
-                "event": "weekly_goal_reached",
-                "calories": week_total,
-                "goal": 500,
-                "at": entry["logged_at"],
-            }
-        )
+    notices.extend(business_rules.build_notices(entry, calories, week_total))
+    goal_reached = week_total >= business_rules.WEEKLY_GOAL
+    if goal_reached:
         print("weekly goal reached", week_total)
 
     notices_out = open("data/notices.json", "w")
@@ -132,8 +97,8 @@ def _log_activity():
             "calories": calories,
             "logged_at": entry["logged_at"],
             "weekly_calories": week_total,
-            "weekly_goal": 500,
-            "goal_reached": week_total >= 500,
+            "weekly_goal": business_rules.WEEKLY_GOAL,
+            "goal_reached": goal_reached,
         }
     ), 201
 
@@ -150,10 +115,10 @@ def undo_log():
         print("could not read logs", err)
         logs = []
 
-    if len(logs) == 0:
+    removed = business_rules.undo_last(logs)
+    if removed is None:
         return jsonify({"error": "nothing to undo"}), 400
 
-    removed = logs.pop()
     out = open("data/logs.json", "w")
     out.write(json.dumps(logs, indent=2))
     out.close()
@@ -260,62 +225,31 @@ def calories():
 def _calories():
     print("got a calories request", request.args)
     period = request.args.get("period")
-    now = datetime.now()
-
-    if period == "day":
-        start = now - timedelta(days=1)
-    elif period == "week":
-        start = now - timedelta(days=7)
-    elif period == "month":
-        start = now - timedelta(days=30)
-    else:
+    time_window = business_rules.resolve_period_window(period)
+    if time_window is None:
         return jsonify({"error": "period must be day, week or month"}), 400
 
     try:
-        logs_file = open("data/logs.json", "r")
-        logs = json.loads(logs_file.read())
-        logs_file.close()
-    except Exception as err:
+        with open("data/logs.json", "r") as logs_file:
+            logs = json.load(logs_file)
+    except (OSError, json.JSONDecodeError) as err:
         print("could not read logs", err)
         logs = []
 
-    total = 0
-    matched = []
-    for item in logs:
-        when = datetime.strptime(item["logged_at"], "%Y-%m-%dT%H:%M:%S")
-        if when < start or when > now:
-            continue
-
-        activities_file = open("data/activities.json", "r")
-        activities = json.loads(activities_file.read())
-        activities_file.close()
-
-        per_hour = None
-        for row in activities:
-            if row["name"] == item["type"]:
-                per_hour = row["calories_per_60_min"]
-                break
-
-        if per_hour is None:
-            print("skipping unknown activity", item["type"])
-            continue
-
-        burned = int(round(per_hour * float(item["minutes"]) / 60))
-        total = total + burned
-        matched.append(
-            {
-                "type": item["type"],
-                "minutes": item["minutes"],
-                "logged_at": item["logged_at"],
-                "calories": burned,
-            }
-        )
+    with open("data/activities.json", "r") as activities_file:
+        activities = json.load(activities_file)
+    total, matched = business_rules.sum_burned_calories(
+        activities=activities,
+        logs=logs,
+        start=time_window.start,
+        end=time_window.end,
+    )
 
     return jsonify(
         {
             "period": period,
-            "from": start.strftime("%Y-%m-%dT%H:%M:%S"),
-            "to": now.strftime("%Y-%m-%dT%H:%M:%S"),
+            "from": time_window.start.strftime("%Y-%m-%dT%H:%M:%S"),
+            "to": time_window.end.strftime("%Y-%m-%dT%H:%M:%S"),
             "total_calories": total,
             "count": len(matched),
             "logs": matched,

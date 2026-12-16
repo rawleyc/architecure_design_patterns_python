@@ -55,13 +55,22 @@ graph TB
     getNotes -->|reads| notes2[notices.json]
     getCal -->|reads| logs3[logs.json]
     getCal -->|reads| a4[activities.json]
+    postLog --> rules[BusinessRulesService]
+    postLog --> logCommand[LogSessionCommand]
+    undo --> rules
+    undo --> undoCommand[UndoLastSessionCommand]
+    getCal --> rules
     postUser -->|writes| user1[user.json]
     stats -->|reads| requests[Requests singleton]
     targets --> targetsFacade[DataTargetsFacade]
     targetsFacade -->|reads| user2[user.json]
     targetsFacade -->|reads| logs4[logs.json]
     targetsFacade -->|reads| a5[activities.json]
-    targetsFacade --> bands[LIFESTYLE_ACTIVITY]
+    targetsFacade --> rules
+    rules --> periodStrategies[Period strategies]
+    rules --> goalStates[Weekly goal states]
+    rules --> logCommand
+    rules --> undoCommand
     targetsFacade --> macrosAdapter[MacrosAdapter]
     macrosAdapter -->|translates lifestyle and calls| macros[Macros API]
     Handlers -->|decorated by| requestLog[request_log]
@@ -74,7 +83,7 @@ Ten activities in `data/activities.json` each have calories burned per 60 minute
 
 `data/user.json` holds one profile: age, gender, weight, height, and a goal of `lose`, `maintain`, or `gain`. Saving again replaces that profile.
 
-Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `GET /targets` delegates to `DataTargetsFacade`, which reads the profile and activity data, sums calories burned in the requested period, scales that total to a week (a day is multiplied by 7, a month by 7/30), and chooses a lifestyle using its activity thresholds. `MacrosAdapter` translates that lifestyle into the public service's vocabulary, makes the HTTP request, and returns the daily calories, protein, carbohydrates, and fat in the app's response.
+Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `BusinessRulesService` contains the shared rules for calorie calculations, weekly scaling, lifestyle selection, notices, and log changes, and delegates period windows to the day, week, and month strategies. It uses log-session and undo commands for those operations, and weekly-goal states to create notices. `GET /targets` delegates to `DataTargetsFacade` for profile and data coordination; it uses the business-rules service to calculate burned calories and choose a lifestyle. `MacrosAdapter` translates that lifestyle into the public service's vocabulary, makes the HTTP request, and returns the daily calories, protein, carbohydrates, and fat in the app's response.
 
 | Lifestyle in this app | Value sent to the calculator |
 |---|---|
