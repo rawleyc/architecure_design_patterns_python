@@ -18,7 +18,7 @@ Together, this is a small activity log that connects what you did with what you 
 
 ## Current architecture
 
-This is the as-is picture. Update it when a refactor moves a responsibility out of `app.py`.
+The targets route delegates the multi-step operation to a facade, which uses the macros adapter for the external service.
 
 ```mermaid
 graph TB
@@ -57,12 +57,13 @@ graph TB
     getCal -->|reads| a4[activities.json]
     postUser -->|writes| user1[user.json]
     stats -->|reads| requests[Requests singleton]
-    targets -->|reads| user2[user.json]
-    targets -->|reads| logs4[logs.json]
-    targets -->|reads| a5[activities.json]
-    targets --> bands[LIFESTYLE_ACTIVITY]
-    bands --> names[ACTIVITY_FOR_API]
-    names -->|calls| macros[Macros API]
+    targets --> targetsFacade[DataTargetsFacade]
+    targetsFacade -->|reads| user2[user.json]
+    targetsFacade -->|reads| logs4[logs.json]
+    targetsFacade -->|reads| a5[activities.json]
+    targetsFacade --> bands[LIFESTYLE_ACTIVITY]
+    targetsFacade --> macrosAdapter[MacrosAdapter]
+    macrosAdapter -->|translates lifestyle and calls| macros[Macros API]
     Handlers -->|decorated by| requestLog[request_log]
     requestLog -->|updates| requests
 ```
@@ -73,7 +74,7 @@ Ten activities in `data/activities.json` each have calories burned per 60 minute
 
 `data/user.json` holds one profile: age, gender, weight, height, and a goal of `lose`, `maintain`, or `gain`. Saving again replaces that profile.
 
-Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `GET /targets` sums the calories burned in the requested period and scales that total to a week (a day is multiplied by 7, a month by 7/30). It compares the weekly total with `LIFESTYLE_ACTIVITY` in `app.py` and picks the highest lifestyle whose minimum the user has reached. That level is sent to the public macros calculator, which returns daily calories, protein, carbohydrates, and fat.
+Every route is wrapped by `request_log`, which records the request count, path, and duration in the `Requests` singleton. `GET /targets` delegates to `DataTargetsFacade`, which reads the profile and activity data, sums calories burned in the requested period, scales that total to a week (a day is multiplied by 7, a month by 7/30), and chooses a lifestyle using its activity thresholds. `MacrosAdapter` translates that lifestyle into the public service's vocabulary, makes the HTTP request, and returns the daily calories, protein, carbohydrates, and fat in the app's response.
 
 | Lifestyle in this app | Value sent to the calculator |
 |---|---|

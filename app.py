@@ -1,51 +1,14 @@
 import json
-import urllib.parse
-import urllib.request
 from datetime import datetime, timedelta
 
 from flask import Flask, jsonify, request
 
 from decorators.request_log import request_log
+from facades.data_targets import DataTargetsFacade
 from singletons.requests import Requests
 
 app = Flask(__name__)
-
-# Weekly calories burned while keeping the same body weight, adults age 19+.
-# min is the oldest age group, max is ages 19-30, daily figure times 7.
-# not active, little activity, active, very active: normal-weight U.S. adults,
-# National Academies of Sciences, Engineering, and Medicine, Dietary Reference
-# Intakes for Energy (2023), Appendix M, Tables M-3 and M-4.
-# moderate: Dietary Guidelines for Americans, 2020-2025, Table A2-2.
-LIFESTYLE_ACTIVITY = {
-    "not active": {
-        "male": {"min_calories_per_week": 13461, "max_calories_per_week": 18151},
-        "female": {"min_calories_per_week": 10955, "max_calories_per_week": 14105},
-    },
-    "little activity": {
-        "male": {"min_calories_per_week": 14791, "max_calories_per_week": 19572},
-        "female": {"min_calories_per_week": 12019, "max_calories_per_week": 15218},
-    },
-    "moderate": {
-        "male": {"min_calories_per_week": 15400, "max_calories_per_week": 19600},
-        "female": {"min_calories_per_week": 12600, "max_calories_per_week": 15400},
-    },
-    "active": {
-        "male": {"min_calories_per_week": 16079, "max_calories_per_week": 20804},
-        "female": {"min_calories_per_week": 12978, "max_calories_per_week": 16170},
-    },
-    "very active": {
-        "male": {"min_calories_per_week": 17745, "max_calories_per_week": 22883},
-        "female": {"min_calories_per_week": 14455, "max_calories_per_week": 17752},
-    },
-}
-
-ACTIVITY_FOR_API = {
-    "not active": "sedentary",
-    "little activity": "lightly_active",
-    "moderate": "moderately_active",
-    "active": "very_active",
-    "very active": "extra_active",
-}
+data_targets_facade = DataTargetsFacade()
 
 
 @app.route("/log", methods=["POST"])
@@ -431,125 +394,8 @@ def _save_user():
 @app.route("/targets", methods=["GET"])
 @request_log
 def daily_targets():
-    return _daily_targets()
-
-
-def _daily_targets():
-    print("got a targets request", request.args)
-    period = request.args.get("period")
-    now = datetime.now()
-
-    if period == "day":
-        start = now - timedelta(days=1)
-    elif period == "week":
-        start = now - timedelta(days=7)
-    elif period == "month":
-        start = now - timedelta(days=30)
-    else:
-        return jsonify({"error": "period must be day, week or month"}), 400
-
-    try:
-        user_file = open("data/user.json", "r")
-        user = json.loads(user_file.read())
-        user_file.close()
-    except Exception as err:
-        print("could not read user", err)
-        return jsonify({"error": "user is not saved"}), 400
-
-    if (
-        "age" not in user
-        or "gender" not in user
-        or "weight_kg" not in user
-        or "height_cm" not in user
-        or "goal" not in user
-    ):
-        return jsonify({"error": "saved user is missing details"}), 400
-
-    gender = user["gender"]
-    if gender not in ("male", "female"):
-        return jsonify({"error": "saved user gender is not supported"}), 400
-
-    try:
-        logs_file = open("data/logs.json", "r")
-        logs = json.loads(logs_file.read())
-        logs_file.close()
-    except Exception as err:
-        print("could not read logs", err)
-        logs = []
-
-    total = 0
-    for item in logs:
-        when = datetime.strptime(item["logged_at"], "%Y-%m-%dT%H:%M:%S")
-        if when < start or when > now:
-            continue
-
-        activities_file = open("data/activities.json", "r")
-        activities = json.loads(activities_file.read())
-        activities_file.close()
-
-        per_hour = None
-        for row in activities:
-            if row["name"] == item["type"]:
-                per_hour = row["calories_per_60_min"]
-                break
-
-        if per_hour is None:
-            print("skipping unknown activity", item["type"])
-            continue
-
-        burned = int(round(per_hour * float(item["minutes"]) / 60))
-        total = total + burned
-
-    if period == "day":
-        weekly_calories = total * 7
-    elif period == "week":
-        weekly_calories = total
-    else:
-        weekly_calories = int(round(total * 7 / 30))
-
-    level = "not active"
-    for name in ("not active", "little activity", "moderate", "active", "very active"):
-        band = LIFESTYLE_ACTIVITY[name][gender]
-        if weekly_calories >= band["min_calories_per_week"]:
-            level = name
-
-    api_activity = ACTIVITY_FOR_API[level]
-    query = urllib.parse.urlencode(
-        {
-            "age": user["age"],
-            "gender": gender,
-            "weight_kg": user["weight_kg"],
-            "height_cm": user["height_cm"],
-            "activity": api_activity,
-            "goal": user["goal"],
-        }
-    )
-    url = "https://calorieapiadmin.com/api/v1/public/calc/macros?" + query
-    print("calling", url)
-
-    try:
-        outgoing = urllib.request.Request(
-            url, headers={"User-Agent": "calorie-lab/1.0"}
-        )
-        remote = urllib.request.urlopen(outgoing, timeout=10)
-        payload = json.loads(remote.read().decode())
-        remote.close()
-    except Exception as err:
-        print("macros api failed", err)
-        return jsonify({"error": "could not load daily targets"}), 502
-
-    return jsonify(
-        {
-            "period": period,
-            "calories_burned": total,
-            "weekly_calories": weekly_calories,
-            "activity_level": level,
-            "activity": api_activity,
-            "daily_targets": payload.get("daily_targets"),
-            "bmr": payload.get("bmr"),
-            "tdee": payload.get("tdee"),
-        }
-    )
+    payload, status = data_targets_facade.get_targets(request.args.get("period"))
+    return jsonify(payload), status
 
 
 if __name__ == "__main__":
